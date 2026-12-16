@@ -1,0 +1,27 @@
+# Dependensi Node.js
+node_modules/
+
+# Hasil build & cache Vite
+dist/
+dist-ssr/
+.vite/
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+
+# Konfigurasi sensitif
+.env
+.env.*
+!.env.example
+
+# Log
+logs
+*.log
+npm-debug.log*
+
+# Konfigurasi IDE / Editor
+.vscode/
+.idea/
+
+# Berkas sementara sistem operasi
+.DS_Store
+Thumbs.db
