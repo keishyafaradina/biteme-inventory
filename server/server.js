@@ -103,10 +103,12 @@ async function initTables() {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  // Perpanjang kolom agar daftar bahan di riwayat tidak terpotong
+  await db.query("ALTER TABLE activity_logs MODIFY stock_change VARCHAR(1000) DEFAULT '-'");
 }
 
-async function logActivity(type, description, stockChange = "-") {
-  await db.query(
+async function logActivity(type, description, stockChange = "-", conn = db) {
+  await conn.query(
     "INSERT INTO activity_logs (activity_type, description, stock_change) VALUES (?, ?, ?)",
     [type, description, stockChange]
   );
@@ -356,56 +358,81 @@ app.get("/api/closing", requireAuth, async (req, res) => {
 });
 
 app.post("/api/closing", requireAuth, async (req, res) => {
-  try {
-    const { menuId, qty } = req.body;
-    const soldQty = Number(qty) || 1;
-    if (soldQty <= 0) return res.status(400).json({ message: "Jumlah terjual harus lebih dari 0." });
+  const { menuId, qty } = req.body;
+  const soldQty = Number(qty);
+  if (!Number.isInteger(soldQty) || soldQty <= 0) {
+    return res.status(400).json({ message: "Jumlah terjual harus bilangan bulat lebih dari 0." });
+  }
 
-    const [menus] = await db.query("SELECT id, name FROM biteme_menus WHERE id = ?", [menuId]);
-    if (menus.length === 0) return res.status(404).json({ message: "Menu tidak ditemukan." });
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [menus] = await conn.query("SELECT id, name FROM biteme_menus WHERE id = ?", [menuId]);
+    if (menus.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ message: "Menu tidak ditemukan." });
+    }
     const [menu] = menus;
 
-    const [result] = await db.query(
+    // FOR UPDATE mengunci stok sampai transaksi selesai
+    const [comps] = await conn.query(
+      `SELECT r.ingredient_id, r.qty_used, i.name, i.unit, i.stock
+       FROM menu_recipes r
+       JOIN ingredients i ON r.ingredient_id = i.id
+       WHERE r.menu_id = ?
+       FOR UPDATE`,
+      [menuId]
+    );
+
+    // Gabungkan jika satu bahan tercatat lebih dari sekali dalam resep
+    const needs = new Map();
+    for (const c of comps) {
+      const item = needs.get(c.ingredient_id) || { ...c, total: 0 };
+      item.total = Number((item.total + Number(c.qty_used) * soldQty).toFixed(2));
+      needs.set(c.ingredient_id, item);
+    }
+
+    const shortages = [...needs.values()].filter((n) => n.total > Number(n.stock));
+    if (shortages.length > 0) {
+      await conn.rollback();
+      const detail = shortages
+        .map((n) => `${n.name} (butuh ${n.total}, sisa ${Number(n.stock)} ${n.unit})`)
+        .join(", ");
+      return res.status(400).json({ message: `Stok tidak cukup: ${detail}` });
+    }
+
+    const [result] = await conn.query(
       "INSERT INTO closing_logs (menu_id, menu_name, qty) VALUES (?, ?, ?)",
       [menuId, menu.name, soldQty]
     );
 
-    const [comps] = await db.query(
-      `SELECT r.ingredient_id, r.qty_used, i.name, i.unit
-       FROM menu_recipes r
-       JOIN ingredients i ON r.ingredient_id = i.id
-       WHERE r.menu_id = ?`,
-      [menuId]
-    );
-
     const deducted = [];
-    for (const c of comps) {
-      const totalUsed = Number((Number(c.qty_used) * soldQty).toFixed(2));
-      await db.query("UPDATE ingredients SET stock = GREATEST(0, stock - ?) WHERE id = ?", [
-        totalUsed,
-        c.ingredient_id
-      ]);
-      await db.query(
+    for (const n of needs.values()) {
+      await conn.query("UPDATE ingredients SET stock = stock - ? WHERE id = ?", [n.total, n.ingredient_id]);
+      await conn.query(
         "INSERT INTO ingredient_usage_logs (closing_id, menu_name, ingredient_id, ingredient_name, used_qty, unit) VALUES (?, ?, ?, ?, ?, ?)",
-        [result.insertId, menu.name, c.ingredient_id, c.name, totalUsed, c.unit]
+        [result.insertId, menu.name, n.ingredient_id, n.name, n.total, n.unit]
       );
-      deducted.push(`${c.name} -${totalUsed} ${c.unit}`);
+      deducted.push(`${n.name} -${n.total} ${n.unit}`);
     }
 
     await logActivity(
       "Penjualan",
       `Terjual ${soldQty} porsi ${menu.name}`,
-      deducted.length > 0 ? deducted.join(", ") : "Belum ada komposisi terhubung"
+      deducted.length > 0 ? deducted.join(", ") : "Belum ada komposisi terhubung",
+      conn
     );
 
-    res.status(201).json({
-      id: result.insertId,
-      menuName: menu.name,
-      qty: soldQty,
-      deducted
-    });
-  } catch {
+    await conn.commit();
+    res.status(201).json({ id: result.insertId, menuName: menu.name, qty: soldQty, deducted });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error(err);
     res.status(500).json({ message: "Gagal menyimpan transaksi penjualan." });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
