@@ -352,6 +352,7 @@ function renderDashboardAndInventory() {
   `;
 }
 
+// Merender tab Menu & Komposisi Inventory (form tambah/ubah menu dan daftar komposisi bahan)
 function renderMenuTab() {
   const readyItems = state.ingredients.filter((i) => i.itemType === 'siap_pakai');
   const em = state.editingMenu;
@@ -361,7 +362,7 @@ function renderMenuTab() {
     <div class="topbar">
       <div>
         <h1>Menu & Komposisi Inventory</h1>
-        <p>Kelola daftar menu beserta bahan siap pakai yang otomatis terpotong saat terjual.</p>
+        <p>Kelola daftar menu beserta bahan siap pakai (takaran minimal > 0) yang otomatis terpotong saat terjual.</p>
       </div>
     </div>
 
