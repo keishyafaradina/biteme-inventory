@@ -192,7 +192,7 @@ function renderLogin() {
     }
   });
 }
-
+// Mengelola data inventory (siap pakai & bahan mentah) serta pencatatan perubahan stok
 function renderDashboardAndInventory() {
   const readyItems = state.ingredients.filter((i) => i.itemType === 'siap_pakai');
   const rawItems = state.ingredients.filter((i) => i.itemType === 'mentah');
